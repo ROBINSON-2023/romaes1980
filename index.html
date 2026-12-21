@@ -1,668 +1,9 @@
 <!DOCTYPE html>
 <html lang="es" data-theme="dark"><head>
-<script data-gemini-client-app-runtime="true" data-bard-client-injected="true">(function() {
-  // Rate limit: cap messages per 1000ms window to avoid freezing parent window on infinite log loops
-  var MAX_MESSAGES_PER_SEC = 100;
-  var windowStart = Date.now();
-  var sentCount = 0;
-  function postToParent(msg) {
-    var now = Date.now();
-    if (now - windowStart >= 1000) {
-      windowStart = now;
-      sentCount = 0;
-    }
-    if (sentCount >= MAX_MESSAGES_PER_SEC) {
-      return;
-    }
-    sentCount++;
-    window.parent.postMessage(msg, '*');
-  }
 
-  // 1. Console & Error Interception
-  var originalConsoleLog = console.log;
-  var originalConsoleWarn = console.warn;
-  var originalConsoleError = console.error;
 
-  function stringifyArg(arg) {
-    if (arg instanceof Error) {
-      return arg.message || String(arg);
-    }
-    if (typeof arg === 'object' && arg !== null) {
-      try {
-        return JSON.stringify(arg);
-      } catch (e) {
-        return '[Circular Object]';
-      }
-    }
-    return String(arg);
-  }
 
-  function stringifyArgs(args) {
-    var parts = [];
-    for (var i = 0; i < args.length; i++) {
-      parts.push(stringifyArg(args[i]));
-    }
-    return parts.join(' ');
-  }
 
-  function getErrorDetails(err) {
-    if (err instanceof Error) {
-      return {
-        message: err.message || String(err),
-        name: err.name || 'Error',
-        stack: err.stack || null
-      };
-    }
-    try {
-      return {
-        message: typeof err === 'string' ? err : JSON.stringify(err),
-        name: 'UnknownErrorType',
-        stack: null
-      };
-    } catch (e) {
-      return {
-        message: String(err),
-        name: 'UnknownErrorType',
-        stack: null
-      };
-    }
-  }
-
-  console.log = function() {
-    var args = Array.prototype.slice.call(arguments);
-    var message = stringifyArgs(args);
-    postToParent({
-      type: 'log',
-      level: 'log',
-      message: message,
-      timestamp: Date.now()
-    });
-    if (originalConsoleLog) {
-      originalConsoleLog.apply(console, args);
-    }
-  };
-
-  console.warn = function() {
-    var args = Array.prototype.slice.call(arguments);
-    var message = stringifyArgs(args);
-    postToParent({
-      type: 'log',
-      level: 'warn',
-      message: message,
-      timestamp: Date.now()
-    });
-    if (originalConsoleWarn) {
-      originalConsoleWarn.apply(console, args);
-    }
-  };
-
-  console.error = function() {
-    var args = Array.prototype.slice.call(arguments);
-    var errArg = null;
-    for (var i = 0; i < args.length; i++) {
-      if (args[i] instanceof Error || (args[i] && typeof args[i] === 'object' && 'stack' in args[i])) {
-        errArg = args[i];
-        break;
-      }
-    }
-    var first = args[0];
-    var details = getErrorDetails(errArg || first);
-    var name = first instanceof Error ? getErrorDetails(first).name : 'ConsoleLoggedError';
-    var message = args.length > 1 ? stringifyArgs(args) : details.message;
-    postToParent({
-      type: 'error',
-      source: 'CONSOLE_ERROR',
-      message: message,
-      name: name,
-      stack: details.stack,
-      timestamp: Date.now()
-    });
-    if (originalConsoleError) {
-      originalConsoleError.apply(console, args);
-    }
-  };
-
-  window.addEventListener('error', function(event) {
-    var details = event.error ? getErrorDetails(event.error) : {
-      message: event.message || 'Script error',
-      name: 'GlobalError',
-      stack: null
-    };
-    postToParent({
-      type: 'error',
-      source: 'global',
-      message: details.message,
-      name: details.name,
-      stack: details.stack,
-      timestamp: Date.now()
-    });
-  });
-
-  window.addEventListener('unhandledrejection', function(event) {
-    var details = getErrorDetails(event.reason);
-    postToParent({
-      type: 'error',
-      source: 'unhandledrejection',
-      message: details.message || 'Unhandled Promise Rejection',
-      name: details.name || 'UnhandledRejection',
-      stack: details.stack,
-      timestamp: Date.now()
-    });
-  });
-
-  // 2. Prevent Scroll Chaining
-(function() {
-  if (window.__GEMINI_SCROLL_CHAINING_GUARD_INSTALLED__) {
-    return;
-  }
-  window.__GEMINI_SCROLL_CHAINING_GUARD_INSTALLED__ = true;
-
-  var SCROLL_KEYS = {
-    'ArrowUp': 1, 'ArrowDown': 1, 'ArrowLeft': 1, 'ArrowRight': 1,
-    ' ': 1, 'Spacebar': 1, 'PageUp': 1, 'PageDown': 1, 'Home': 1, 'End': 1
-  };
-  var HORIZONTAL_KEYS = { 'ArrowLeft': 1, 'ArrowRight': 1 };
-  var SPACE_KEYS = { ' ': 1, 'Spacebar': 1 };
-  var INTERACTIVE_SPACE_SELECTOR =
-    "button, a, summary, [role='button'], [role='checkbox'], [role='tab'], [role='switch'], [role='menuitem'], [role='option'], [role='radio'], [role='slider']";
-
-  function isTextEntryTarget(target) {
-    if (!target) return false;
-    var tagName = target.tagName;
-    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
-      tagName === 'SELECT' || target.isContentEditable === true;
-  }
-
-  function isInteractiveSpaceTarget(target) {
-    if (!target) return false;
-    var tagName = target.tagName;
-    if (tagName === 'BUTTON' || tagName === 'A' || tagName === 'SUMMARY') {
-      return true;
-    }
-    return typeof target.closest === 'function' && Boolean(target.closest(INTERACTIVE_SPACE_SELECTOR));
-  }
-
-  function canScroll(node, horizontal) {
-    var overflows = horizontal ? node.scrollWidth > node.clientWidth
-                               : node.scrollHeight > node.clientHeight;
-    if (!overflows) return false;
-    var style = window.getComputedStyle(node);
-    var overflow = horizontal ? style.overflowX : style.overflowY;
-    return overflow === 'auto' || overflow === 'scroll';
-  }
-
-  function hasScrollableAncestor(target, horizontal) {
-    var node = target;
-    while (node && node !== document.documentElement) {
-      if (canScroll(node, horizontal)) return true;
-      node = node.parentElement;
-    }
-    return false;
-  }
-
-  function rootCanScroll(horizontal) {
-    var scroller = document.scrollingElement || document.documentElement;
-    if (!scroller) return false;
-    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
-                      : scroller.scrollHeight > window.innerHeight + 1;
-  }
-
-  window.addEventListener('keydown', function(event) {
-    if (!SCROLL_KEYS[event.key]) return;
-    if (event.defaultPrevented) return;
-    if (event.altKey || event.metaKey || event.ctrlKey) return;
-    if (isTextEntryTarget(event.target)) return;
-    if (SPACE_KEYS[event.key] && isInteractiveSpaceTarget(event.target)) return;
-
-    var horizontal = !!HORIZONTAL_KEYS[event.key];
-    if (rootCanScroll(horizontal)) return;
-    if (hasScrollableAncestor(event.target, horizontal)) return;
-
-    event.preventDefault();
-  }, { passive: false });
-})();
-})();</script>
-<script data-bard-client-injected="true">(function() {
-  if (typeof document === 'undefined' || typeof window === 'undefined') {
-    return;
-  }
-  var SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
-  var PROTOCOL_RELATIVE_RE = /^\/\/[^/\s\\]/;
-
-  function postBlocked(href) {
-    if (window.parent && window.parent !== window) {
-      window.parent.postMessage(
-        {
-          type: 'blockedRelativeNavigation',
-          href: typeof href === 'string' ? href.slice(0, 200) : ''
-        },
-        '*'
-      );
-    }
-  }
-
-  function parseHttpUrl(raw) {
-    try {
-      var parsed = new URL(raw);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        return parsed;
-      }
-    } catch (err) {}
-    return null;
-  }
-
-  // SafeContentFrame runs on protocol 'blob:' with origin 'https://<hash>.scf.usercontent.goog'
-  // (or on 'https:' under unsafeDocumentWrite), so compare origin regardless of loc.protocol.
-  function isSameSandboxOriginHttpUrl(parsed) {
-    var loc = window.location;
-    return Boolean(loc && loc.origin && loc.origin !== 'null' && parsed.origin === loc.origin);
-  }
-
-  function isSameDocumentHashUrl(parsed) {
-    var loc = window.location;
-    if (!loc || !parsed.hash) {
-      return false;
-    }
-    return (
-      parsed.protocol === loc.protocol &&
-      parsed.origin === loc.origin &&
-      parsed.pathname === loc.pathname &&
-      parsed.search === loc.search
-    );
-  }
-
-  // Action-less forms and href="" resolve to the current blob: URL (plus a query string for GET),
-  // which cannot be re-fetched and lands on an error page instead of reloading the preview.
-  function isCurrentBlobDocumentUrl(parsed) {
-    var loc = window.location;
-    if (!loc || loc.protocol !== 'blob:' || parsed.protocol !== 'blob:') {
-      return false;
-    }
-    var currentHref = typeof loc.href === 'string' ? loc.href : '';
-    return parsed.href.split(/[?#]/)[0] === currentHref.split(/[?#]/)[0];
-  }
-
-  function getExternalBaseUrl() {
-    var baseEl = document.querySelector('base[href]');
-    if (!baseEl) {
-      return null;
-    }
-    var rawBase = (baseEl.getAttribute('href') || '').trim();
-    if (!rawBase) {
-      return null;
-    }
-    var candidate = PROTOCOL_RELATIVE_RE.test(rawBase) ? 'https:' + rawBase : rawBase;
-    var parsed = parseHttpUrl(candidate);
-    if (!parsed || isSameSandboxOriginHttpUrl(parsed)) {
-      return null;
-    }
-    return parsed;
-  }
-
-  function getTargetElement(target) {
-    if (!target) {
-      return null;
-    }
-    return target.nodeType === 1 ? target : target.parentElement || null;
-  }
-
-  function isPrimaryUnmodifiedClick(event) {
-    return (
-      (typeof event.button !== 'number' || event.button === 0) &&
-      !event.metaKey &&
-      !event.ctrlKey &&
-      !event.shiftKey &&
-      !event.altKey
-    );
-  }
-
-  function openExternalUrl(url) {
-    if (typeof window.open === 'function') {
-      window.open(url, '_blank', 'noopener,noreferrer');
-    }
-  }
-
-  function handleExternalOrSameOriginHttp(event, rawHref, parsed, targetAttr, forceOpenInNewTab) {
-    if (isSameDocumentHashUrl(parsed)) {
-      return;
-    }
-    if (isSameSandboxOriginHttpUrl(parsed)) {
-      event.preventDefault();
-      postBlocked(rawHref);
-      return;
-    }
-    if ((forceOpenInNewTab || targetAttr !== '_blank') && isPrimaryUnmodifiedClick(event)) {
-      event.preventDefault();
-      openExternalUrl(parsed.href);
-    }
-  }
-
-  // Bubble phase on window so guest SPA routers and document click listeners that call
-  // event.preventDefault() run before this fallback intercepts the navigation.
-  window.addEventListener('click', function(event) {
-    if (event.defaultPrevented) {
-      return;
-    }
-    var element = getTargetElement(event.target);
-    if (!element || typeof element.closest !== 'function') {
-      return;
-    }
-    var anchor = element.closest('a[href], area[href]');
-    if (!anchor || anchor.hasAttribute('download')) {
-      return;
-    }
-    var rawHref = (anchor.getAttribute('href') || '').trim();
-    // Empty href="" is a cross-document navigation to the current document (or <base href>), so it
-    // falls through to the external-base / blocked handling below instead of returning early.
-    if (rawHref.charAt(0) === '#') {
-      return;
-    }
-    var targetAttr = (anchor.getAttribute('target') || '').trim().toLowerCase();
-    var isBlob = Boolean(window.location && window.location.protocol === 'blob:');
-
-    if (PROTOCOL_RELATIVE_RE.test(rawHref)) {
-      var protoUrl = parseHttpUrl('https:' + rawHref);
-      if (protoUrl) {
-        handleExternalOrSameOriginHttp(event, rawHref, protoUrl, targetAttr, isBlob);
-      }
-      return;
-    }
-
-    if (SCHEME_RE.test(rawHref)) {
-      var scheme = rawHref.slice(0, rawHref.indexOf(':') + 1).toLowerCase();
-      if (scheme === 'file:') {
-        event.preventDefault();
-        postBlocked(rawHref);
-        return;
-      }
-      if (scheme !== 'http:' && scheme !== 'https:') {
-        return;
-      }
-      var httpUrl = parseHttpUrl(rawHref);
-      if (httpUrl) {
-        handleExternalOrSameOriginHttp(event, rawHref, httpUrl, targetAttr, false);
-      }
-      return;
-    }
-
-    var externalBase = getExternalBaseUrl();
-    if (externalBase) {
-      try {
-        var resolvedExternal = new URL(rawHref, externalBase.href);
-        if (resolvedExternal.protocol === 'http:' || resolvedExternal.protocol === 'https:') {
-          if (targetAttr !== '_blank' && isPrimaryUnmodifiedClick(event)) {
-            event.preventDefault();
-            openExternalUrl(resolvedExternal.href);
-          }
-          return;
-        }
-      } catch (err) {}
-    }
-
-    event.preventDefault();
-    postBlocked(rawHref);
-  });
-
-  // Bubble-phase submit fallback so relative/same-origin/actionless <form> submissions are blocked
-  // on browsers without Navigation API and on target="_blank" forms while preserving SPA onSubmit
-  // handlers that call event.preventDefault() and in-document method="dialog" forms.
-  window.addEventListener('submit', function(event) {
-    if (event.defaultPrevented) {
-      return;
-    }
-    var element = getTargetElement(event.target);
-    if (!element) {
-      return;
-    }
-    var form =
-      element.tagName && element.tagName.toUpperCase() === 'FORM'
-        ? element
-        : typeof element.closest === 'function'
-          ? element.closest('form')
-          : null;
-    if (!form || typeof form.getAttribute !== 'function') {
-      return;
-    }
-    var submitter = event.submitter;
-    var hasSubmitterMethod = Boolean(
-      submitter && typeof submitter.hasAttribute === 'function' && submitter.hasAttribute('formmethod')
-    );
-    var method = (
-      (hasSubmitterMethod ? submitter.getAttribute('formmethod') : form.getAttribute('method')) || ''
-    )
-      .trim()
-      .toLowerCase();
-    if (method === 'dialog') {
-      return;
-    }
-    var hasSubmitterAction = Boolean(
-      submitter && typeof submitter.hasAttribute === 'function' && submitter.hasAttribute('formaction')
-    );
-    var rawAction = (
-      (hasSubmitterAction ? submitter.getAttribute('formaction') : form.getAttribute('action')) || ''
-    ).trim();
-
-    if (PROTOCOL_RELATIVE_RE.test(rawAction)) {
-      var protoActionUrl = parseHttpUrl('https:' + rawAction);
-      if (protoActionUrl && isSameSandboxOriginHttpUrl(protoActionUrl)) {
-        event.preventDefault();
-        postBlocked(rawAction);
-      }
-      return;
-    }
-
-    if (SCHEME_RE.test(rawAction)) {
-      var actionScheme = rawAction.slice(0, rawAction.indexOf(':') + 1).toLowerCase();
-      if (actionScheme === 'file:') {
-        event.preventDefault();
-        postBlocked(rawAction);
-        return;
-      }
-      if (actionScheme !== 'http:' && actionScheme !== 'https:') {
-        return;
-      }
-      var httpActionUrl = parseHttpUrl(rawAction);
-      if (httpActionUrl && isSameSandboxOriginHttpUrl(httpActionUrl)) {
-        event.preventDefault();
-        postBlocked(rawAction);
-      }
-      return;
-    }
-
-    var externalBase = getExternalBaseUrl();
-    if (externalBase) {
-      try {
-        var resolvedAction = new URL(rawAction, externalBase.href);
-        if (
-          (resolvedAction.protocol === 'http:' || resolvedAction.protocol === 'https:') &&
-          !isSameSandboxOriginHttpUrl(resolvedAction)
-        ) {
-          return;
-        }
-      } catch (err) {}
-    }
-
-    event.preventDefault();
-    postBlocked(rawAction);
-  });
-
-  // Defense-in-depth for cross-document relative navigations that bypass click/submit (for example
-  // programmatic form.submit() or clicks whose propagation was stopped without preventDefault).
-  if (window.navigation && typeof window.navigation.addEventListener === 'function') {
-    window.navigation.addEventListener('navigate', function(event) {
-      if (
-        event.defaultPrevented ||
-        !event.cancelable ||
-        event.hashChange ||
-        event.downloadRequest ||
-        event.navigationType === 'reload'
-      ) {
-        return;
-      }
-      var dest = event.destination;
-      if (!dest || dest.sameDocument) {
-        return;
-      }
-      var destUrl = typeof dest.url === 'string' ? dest.url.trim() : '';
-      var isBlockedDest = false;
-      if (!destUrl || destUrl === 'about:blank' || destUrl === 'about:blank#blocked') {
-        isBlockedDest = true;
-      } else {
-        try {
-          var parsedDest = new URL(destUrl);
-          if (
-            parsedDest.protocol === 'file:' ||
-            ((parsedDest.protocol === 'http:' || parsedDest.protocol === 'https:') &&
-              isSameSandboxOriginHttpUrl(parsedDest)) ||
-            isCurrentBlobDocumentUrl(parsedDest)
-          ) {
-            isBlockedDest = true;
-          }
-        } catch (err) {
-          isBlockedDest = true;
-        }
-      }
-      if (!isBlockedDest) {
-        return;
-      }
-      event.preventDefault();
-      var sourceEl = event.sourceElement;
-      var reportedHref = '';
-      if (sourceEl && typeof sourceEl.getAttribute === 'function') {
-        reportedHref = (
-          sourceEl.getAttribute('formaction') ||
-          sourceEl.getAttribute('href') ||
-          sourceEl.getAttribute('action') ||
-          ''
-        ).trim();
-        if (!reportedHref && sourceEl.form && typeof sourceEl.form.getAttribute === 'function') {
-          reportedHref = (sourceEl.form.getAttribute('action') || '').trim();
-        }
-      }
-      if (
-        !reportedHref &&
-        destUrl &&
-        destUrl.charAt(0) !== ':' &&
-        destUrl.indexOf('blob:') !== 0 &&
-        destUrl !== 'about:blank' &&
-        destUrl !== 'about:blank#blocked'
-      ) {
-        reportedHref = destUrl;
-      }
-      postBlocked(reportedHref);
-    });
-  }
-})();</script>
-<script data-bard-client-injected="true" data-gemini-inline-edit="true">(function() {
-  if (typeof document === 'undefined' || typeof window === 'undefined') {
-    return;
-  }
-  document.addEventListener('input', function(event) {
-    var target = event.target;
-    if (
-      target &&
-      (target.isContentEditable === true ||
-        (typeof target.hasAttribute === 'function' && target.hasAttribute('contenteditable')))
-    ) {
-      if (!document.documentElement) {
-        return;
-      }
-      var clonedDoc = document.cloneNode(true);
-      var injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
-      for (var i = 0; i < injectedScripts.length; i++) {
-        if (injectedScripts[i].parentNode) {
-          injectedScripts[i].parentNode.removeChild(injectedScripts[i]);
-        }
-      }
-      window.parent.postMessage(
-        {
-          type: 'inlineEdit',
-          html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
-        },
-        '*'
-      );
-    }
-  });
-})();</script>
-<script data-bard-client-injected="true">(function() {
-  if (typeof document === 'undefined' || typeof window === 'undefined') {
-    return;
-  }
-  var OVERLAY_SELECTOR =
-    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"][aria-expanded="true"]';
-
-  function isVisibleOverlay(element) {
-    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
-      return false;
-    }
-    if (window.getComputedStyle(element).visibility === 'hidden') {
-      return false;
-    }
-    for (var cur = element; cur; cur = cur.parentElement) {
-      if (window.getComputedStyle(cur).display === 'none') {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  function hasOpenOverlay() {
-    var candidates = document.querySelectorAll(OVERLAY_SELECTOR);
-    for (var i = 0; i < candidates.length; i++) {
-      if (isVisibleOverlay(candidates[i])) {
-        return true;
-      }
-    }
-    try {
-      if (document.querySelector('[popover]:popover-open')) {
-        return true;
-      }
-    } catch (err) {}
-    return false;
-  }
-
-  function isNonEmptySearchInput(target) {
-    return Boolean(target) &&
-      target.tagName === 'INPUT' &&
-      typeof target.type === 'string' &&
-      target.type.toLowerCase() === 'search' &&
-      typeof target.value === 'string' &&
-      target.value.length > 0;
-  }
-
-  function hasTextSelection() {
-    var selection = typeof window.getSelection === 'function' ? window.getSelection() : null;
-    return Boolean(selection) && !selection.isCollapsed && String(selection.toString()).trim().length > 0;
-  }
-
-  function isPlainEscape(event) {
-    return event.key === 'Escape' &&
-      !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
-      !event.isComposing && !event.repeat && event.keyCode !== 229;
-  }
-
-  var blockedOnCapture = false;
-  window.addEventListener('keydown', function(event) {
-    if (event.key === 'Escape') {
-      blockedOnCapture =
-        hasOpenOverlay() || isNonEmptySearchInput(event.target) || hasTextSelection();
-    }
-  }, { capture: true });
-
-  window.addEventListener('keydown', function(event) {
-    if (!isPlainEscape(event) || event.defaultPrevented || blockedOnCapture) {
-      return;
-    }
-    setTimeout(function() {
-      if (event.defaultPrevented) {
-        return;
-      }
-      if (window.parent && window.parent !== window) {
-        window.parent.postMessage({ type: 'escapeKey' }, '*');
-      }
-    }, 0);
-  });
-})();</script>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="Portafolio docente personal, recursos pedagógicos y aplicaciones educativas interactivas.">
@@ -2070,7 +1411,7 @@
         </div>
 
         <div class="resources-grid" id="resourcesGrid">
-        <article class="resource-card" style="--mx: 160.61990356445312px; --my: 280.1807861328125px;">
+        <article class="resource-card">
           <div class="res-top">
             <span class="res-badge ">Juego HTML5</span>
             <span class="res-level">2.° grado · Personal Social</span>
@@ -2079,11 +1420,13 @@
           <p>Videojuego educativo estilo plataformas con 9 misiones ilustradas sobre los 7 derechos de los niños y sus deberes.</p>
           <div class="res-footer">
             <span class="res-format">HTML5 Offline</span>
-            <button type="button" class="btn btn-secondary btn-sm" data-res-id="super-derechos">Ver detalles</button>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button type="button" class="btn btn-secondary btn-sm" data-res-id="super-derechos">Ver detalles</button>
+            </div>
           </div>
         </article>
       
-        <article class="resource-card" style="--mx: 348.6285400390625px; --my: 209.09796142578125px;">
+        <article class="resource-card" style="--mx: 245.906005859375px; --my: 204.40341186523438px;">
           <div class="res-top">
             <span class="res-badge ">Juego HTML5</span>
             <span class="res-level">Primaria · Matemática</span>
@@ -2092,11 +1435,13 @@
           <p>Aplicación interactiva con 5 misiones progresivas, taller de división vertical y problemas de reparto en la vida diaria.</p>
           <div class="res-footer">
             <span class="res-format">HTML5 Offline</span>
-            <button type="button" class="btn btn-secondary btn-sm" data-res-id="aprendemos-division">Ver detalles</button>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button type="button" class="btn btn-secondary btn-sm" data-res-id="aprendemos-division">Ver detalles</button>
+            </div>
           </div>
         </article>
       
-        <article class="resource-card" style="--mx: 293.171875px; --my: 279.640625px;">
+        <article class="resource-card" style="--mx: 413.906005859375px; --my: 234.86276245117188px;">
           <div class="res-top">
             <span class="res-badge amber">Evaluación</span>
             <span class="res-level">4.° grado · Lectura y Matemática</span>
@@ -2105,24 +1450,28 @@
           <p>Entorno digital de evaluación escolar con escala de logro AD/A/B/C, panel docente y exportación de resultados a CSV.</p>
           <div class="res-footer">
             <span class="res-format">HTML5 / Panel Docente</span>
-            <button type="button" class="btn btn-secondary btn-sm" data-res-id="examen-lucanas-2026">Ver detalles</button>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button type="button" class="btn btn-secondary btn-sm" data-res-id="examen-lucanas-2026">Ver detalles</button>
+            </div>
           </div>
         </article>
       
-        <article class="resource-card" style="--mx: 351.6199035644531px; --my: 89.1602783203125px;">
+        <article class="resource-card" style="--mx: 377.906005859375px; --my: 228.86276245117188px;">
           <div class="res-top">
             <span class="res-badge ">Planificación</span>
             <span class="res-level">CNEB · Anexo N.° 3</span>
           </div>
-          <h3>Ficha de Trayectoria Educativa — Anexo N.° 3</h3>
+          <h3><a href="https://robinson-2023.github.io/romaes1980/trayectoria.html" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:inherit;">Ficha de Trayectoria Educativa — Anexo N.° 3</a></h3>
           <p>Aplicación offline alineada a la Norma Técnica con las 8 secciones del Anexo N.° 3, importación de PDF SIAGIE y exportación directa.</p>
           <div class="res-footer">
             <span class="res-format">HTML5 Offline / PDF</span>
-            <button type="button" class="btn btn-secondary btn-sm" data-res-id="ficha-trayectoria-anexo3">Ver detalles</button>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <a class="btn btn-primary btn-sm" href="https://robinson-2023.github.io/romaes1980/trayectoria.html" target="_blank" rel="noopener noreferrer">Abrir app</a>
+            </div>
           </div>
         </article>
       
-        <article class="resource-card" style="--mx: 235.96380615234375px; --my: -0.8397216796875px;">
+        <article class="resource-card">
           <div class="res-top">
             <span class="res-badge amber">Evaluación</span>
             <span class="res-level">CNEB · SIAGIE</span>
@@ -2131,11 +1480,13 @@
           <p>Libreta digital interactiva para 11 áreas curriculares y competencias transversales, con lectura inteligente de archivos SIAGIE.</p>
           <div class="res-footer">
             <span class="res-format">HTML5 Offline / Excel</span>
-            <button type="button" class="btn btn-secondary btn-sm" data-res-id="registro-auxiliar-2026">Ver detalles</button>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button type="button" class="btn btn-secondary btn-sm" data-res-id="registro-auxiliar-2026">Ver detalles</button>
+            </div>
           </div>
         </article>
       
-        <article class="resource-card" style="--mx: 209.2918701171875px; --my: 41.1602783203125px;">
+        <article class="resource-card" style="--mx: 422.8746337890625px; --my: 4.3092041015625px;">
           <div class="res-top">
             <span class="res-badge amber">Imprimible</span>
             <span class="res-level">3.er grado · Primaria</span>
@@ -2144,7 +1495,9 @@
           <p>Cuadernillo imprimible de 26 páginas que integra Comunicación, Matemática, Ciencia y Tecnología con enfoque ambiental.</p>
           <div class="res-footer">
             <span class="res-format">PDF A4 (26 págs.)</span>
-            <button type="button" class="btn btn-secondary btn-sm" data-res-id="cuaderno-recuperacion-3">Ver detalles</button>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button type="button" class="btn btn-secondary btn-sm" data-res-id="cuaderno-recuperacion-3">Ver detalles</button>
+            </div>
           </div>
         </article>
       </div>
@@ -2207,15 +1560,15 @@
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
             </button>
           
-            <button type="button" class="social-item" data-open-editor="1" style="text-align:left;width:100%;cursor:pointer;">
-              <div class="social-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg></div>
-              <div class="social-meta">
-                <strong>GitHub / LinkedIn</strong>
-                <span>Agrega tu enlace en Personalizar</span>
-              </div>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
-            </button>
-          </div>
+          <a class="social-item" href="https://github.com/robinson-2023" target="_blank" rel="noopener noreferrer">
+            <div class="social-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg></div>
+            <div class="social-meta">
+              <strong>GitHub / LinkedIn</strong>
+              <span>https://github.com/robinson-2023</span>
+            </div>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
+          </a>
+        </div>
             </div>
           </div>
 
@@ -2416,7 +1769,7 @@
   "whatsapp": "51949600282",
   "youtube": "",
   "facebook": "",
-  "github": ""
+  "github": "https://github.com/robinson-2023"
 };
 
     const RESOURCES = [
@@ -2482,7 +1835,7 @@
           "Asistente guiado por secciones y banco de frases pedagógicas.",
           "Exportación directa en PDF A4 y documento Word."
         ],
-        url: ""
+        url: "https://robinson-2023.github.io/romaes1980/trayectoria.html"
       },
       {
         id: "registro-auxiliar-2026",
@@ -2518,7 +1871,7 @@
       }
     ];
 
-    const STORAGE_KEY = "portafolio_docente_config_v4";
+    const STORAGE_KEY = "portafolio_docente_config_v5";
     const THEME_KEY = "portafolio_docente_theme_v2";
     let config = loadConfig();
     let currentFilter = "todos";
@@ -2698,11 +2051,16 @@
             <span class="res-badge ${item.accent ? "amber" : ""}">${escapeHtml(item.categoryLabel)}</span>
             <span class="res-level">${escapeHtml(item.level)}</span>
           </div>
-          <h3>${escapeHtml(item.title)}</h3>
+          <h3>${item.url ? `<a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:inherit;">${escapeHtml(item.title)}</a>` : escapeHtml(item.title)}</h3>
           <p>${escapeHtml(item.summary)}</p>
           <div class="res-footer">
             <span class="res-format">${escapeHtml(item.format)}</span>
-            <button type="button" class="btn btn-secondary btn-sm" data-res-id="${escapeHtml(item.id)}">Ver detalles</button>
+            <div style="display:flex;gap:8px;align-items:center;">
+              ${item.url
+                ? `<a class="btn btn-primary btn-sm" href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">Abrir app</a>`
+                : `<button type="button" class="btn btn-secondary btn-sm" data-res-id="${escapeHtml(item.id)}">Ver detalles</button>`
+              }
+            </div>
           </div>
         </article>
       `).join("");
@@ -2782,6 +2140,7 @@
       saveConfig(updated);
 
       const docClone = document.documentElement.cloneNode(true);
+      docClone.querySelectorAll("script[data-gemini-client-app-runtime], script[data-bard-client-injected]").forEach(s => s.remove());
       docClone.querySelectorAll(".modal-backdrop").forEach(m => m.classList.remove("open"));
       docClone.querySelector("#toast")?.classList.remove("show");
 
